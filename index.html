@@ -381,6 +381,7 @@ const MAP_IMG = {"classroom": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAA
 <script type="module">
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 const $ = s => document.querySelector(s);
 const show = (el, on = true) => (typeof el === 'string' ? $(el) : el).classList.toggle('hide', !on);
@@ -472,12 +473,24 @@ let pixRatio = Math.min(window.devicePixelRatio || 1, 1.25);
 renderer.setPixelRatio(pixRatio);
 renderer.setSize(innerWidth, innerHeight, false);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xe9e4da);
 scene.fog = new THREE.Fog(0xe9e4da, 70, 150);
 const camera = new THREE.PerspectiveCamera(66, innerWidth / innerHeight, 0.2, 260);
 camera.position.set(0, 10, 40);
-const sun = new THREE.DirectionalLight(0xffffff, 1.35); sun.position.set(-30, 60, 20); scene.add(sun);
+const sun = new THREE.DirectionalLight(0xfff4e6, 1.35); sun.position.set(-30, 60, 20); scene.add(sun); scene.add(sun.target);
+// 그림자: 내 차 둘레만 비추는 작은 그림자 상자 (차만 그림자를 드리워요)
+sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024); sun.shadow.bias = -0.0008; sun.shadow.normalBias = 0.03;
+Object.assign(sun.shadow.camera, { left: -26, right: 26, top: 26, bottom: -26, near: 1, far: 140 }); sun.shadow.camera.updateProjectionMatrix();
+const SUN_OFS = new THREE.Vector3(-30, 60, 20).normalize().multiplyScalar(70);
+function sunFollow(x, z) { sun.position.set(x + SUN_OFS.x, SUN_OFS.y, z + SUN_OFS.z); sun.target.position.set(x, 0, z); }
+// 반사용 환경 (차 도색·유리·크롬에만 쓰여요)
+{ const pm = new THREE.PMREMGenerator(renderer); scene.environment = pm.fromScene(new RoomEnvironment(renderer), 0.04).texture; pm.dispose(); }
+let shadowsOn = true;
+function setShadows(on) { if (shadowsOn === on) return; shadowsOn = on; sun.castShadow = on; scene.traverse(o => { if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => m.needsUpdate = true); }); }
+
 
 const matCache = {};
 function mat(c, em) { const k = c + '_' + (em || 0); return matCache[k] || (matCache[k] = new THREE.MeshLambertMaterial({ color: c, emissive: em || 0x000000 })); }
@@ -485,7 +498,7 @@ function cvs(w, h, fn) { const c = document.createElement('canvas'); c.width = w
 
 /* ---- 그림 텍스처 (코드로 그림) ---- */
 const texWood = cvs(1024, 1024, (g, w, h) => {
-  const cols = ['#b77a45', '#c0874f', '#a86d3c', '#bd8250', '#b17440', '#c48c58'];
+  const cols = ['#a9835f', '#b08b66', '#9c7754', '#b48f6a', '#a37d5a', '#ad8762'];
   const pw = 128;
   for (let x = 0; x < w; x += pw) {
     let y = -Math.floor(Math.random() * 400);
@@ -502,10 +515,10 @@ const texWood = cvs(1024, 1024, (g, w, h) => {
 texWood.wrapS = texWood.wrapT = THREE.RepeatWrapping; texWood.repeat.set(9, 7);
 
 function drawWallBase(g, w, h, topCol) {
-  g.fillStyle = topCol || '#f1eee6'; g.fillRect(0, 0, w, h);
-  const gh = h * 0.34; g.fillStyle = '#6cb23c'; g.fillRect(0, h - gh, w, gh);
-  g.fillStyle = '#5a9a30'; g.fillRect(0, h - gh, w, 6);
-  g.fillStyle = '#7b5130'; g.fillRect(0, h - 14, w, 14);
+  g.fillStyle = topCol || '#dfe2df'; g.fillRect(0, 0, w, h);
+  const gh = h * 0.34; g.fillStyle = '#69a54c'; g.fillRect(0, h - gh, w, gh);
+  g.fillStyle = '#c69a6a'; g.fillRect(0, h - gh - 6, w, 8);
+  g.fillStyle = '#8a6a4c'; g.fillRect(0, h - 14, w, 14);
 }
 const texNorth = cvs(2048, 512, (g, w, h) => {
   drawWallBase(g, w, h);
@@ -641,12 +654,26 @@ let world = new THREE.Group(); scene.add(world);
 let worldTex = [], worldMat = [];
 function wTex(w, h, fn, rx = 1, ry = 1) { const t = cvs(w, h, fn); if (rx !== 1 || ry !== 1) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry); } worldTex.push(t); return t; }
 function wMat(opts, basic) { const m = basic ? new THREE.MeshBasicMaterial(opts) : new THREE.MeshLambertMaterial(opts); worldMat.push(m); return m; }
+// 실제 사진 텍스처 (img 폴더). 불러오는 동안은 코드로 그린 그림을 보여 줘요
+THREE.Cache.enabled = true;
+const texLoader = new THREE.TextureLoader(); let worldGen = 0;
+function photoMat(name, fallback, o = {}) {
+  const m = new THREE.MeshBasicMaterial({ map: fallback || null, color: fallback ? 0xffffff : (o.color || 0xdedad2), toneMapped: false, fog: o.fog !== false, side: o.side || THREE.FrontSide });
+  worldMat.push(m); const gen = worldGen;
+  texLoader.load('img/' + name + '.jpg', t => {
+    if (gen !== worldGen) { t.dispose(); return; }
+    t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+    if (o.repeat) { t.wrapS = o.mirror ? THREE.MirroredRepeatWrapping : THREE.RepeatWrapping; t.wrapT = THREE.ClampToEdgeWrapping; t.repeat.set(o.repeat[0], o.repeat[1]); }
+    worldTex.push(t); m.map = t; m.color.set(0xffffff); m.needsUpdate = true;
+  }, undefined, () => {});
+  return m;
+}
 const glassMat = new THREE.MeshLambertMaterial({ color: 0xcfefff, transparent: true, opacity: 0.35, depthWrite: false });
 function wipeWorld() {
   scene.remove(world);
   world.traverse(o => { if (o.geometry) o.geometry.dispose(); });
   for (const t of worldTex) t.dispose(); for (const m of worldMat) m.dispose();
-  worldTex = []; worldMat = []; world = new THREE.Group(); scene.add(world);
+  worldTex = []; worldMat = []; world = new THREE.Group(); scene.add(world); worldGen++;
   LEGS.length = 0; orbs.length = 0; PROFILE = [];
 }
 // 같은 재질끼리 합쳐서 그리기 횟수를 줄여요
@@ -759,25 +786,23 @@ function addOrbs(fracs, lats) {
 }
 function roomShell(X, Z, H, floorMat, ceilColor, walls) {
   const fl = new THREE.Mesh(new THREE.PlaneGeometry(X * 2, Z * 2), floorMat); fl.rotation.x = -Math.PI / 2; world.add(fl);
-  const ce = new THREE.Mesh(new THREE.PlaneGeometry(X * 2, Z * 2), wMat({ map: texCeil, color: ceilColor || 0xf4f1ea }, true)); ce.rotation.x = Math.PI / 2; ce.position.y = H; world.add(ce);
+  const ce = new THREE.Mesh(new THREE.PlaneGeometry(X * 2, Z * 2), wMat({ map: texCeil, color: ceilColor || 0xf4f1ea, toneMapped: false }, true)); ce.rotation.x = Math.PI / 2; ce.position.y = H; world.add(ce);
   const spec = [[0, -Z, 0, X * 2], [0, Z, Math.PI, X * 2], [-X, 0, Math.PI / 2, Z * 2], [X, 0, -Math.PI / 2, Z * 2]];
-  walls.forEach((t, i) => { const [x, z, ry, w] = spec[i]; const m = new THREE.Mesh(new THREE.PlaneGeometry(w, H), wMat({ map: t }, true)); m.position.set(x, H / 2, z); m.rotation.y = ry; world.add(m); });
+  walls.forEach((t, i) => { const [x, z, ry, w] = spec[i]; const m = new THREE.Mesh(new THREE.PlaneGeometry(w, H), t.isMaterial ? t : wMat({ map: t, toneMapped: false }, true)); m.position.set(x, H / 2, z); m.rotation.y = ry; world.add(m); });
 }
 function ceilingLights(xs, zs, w, d, H) { const lm = new THREE.MeshBasicMaterial({ color: 0xffffff }); const bag = makeBag(); for (const x of xs) for (const z of zs) box(bag, lm, x, H - 0.2, z, w, 0.3, d); bag.flush(); }
 
 /* ---- 맵 1: 교실 ---- */
 function buildClassroom() {
   const X = 58, Z = 42, H = 30;
-  roomShell(X, Z, H, wMat({ map: texWood }), 0xf4f1ea, [texNorth, makeSouthTex(), texWest, texEast]);
+  roomShell(X, Z, H, wMat({ map: texWood }), 0xf4f1ea, [photoMat('cls_back', texNorth), makeSouthTex(), photoMat('cls_win', texWest), photoMat('cls_hall', texEast)]);
   ceilingLights([-36, -12, 12, 36], [-24, -8, 8, 24], 14, 2.2, H);
-  const lk = new THREE.Mesh(new THREE.BoxGeometry(92, 9, 4), [mat(0xb58554), mat(0xb58554), mat(0x8a6038), mat(0xb58554), wMat({ map: texLocker }), mat(0xb58554)]);
-  lk.position.set(0, 4.5, -Z + 2.2); world.add(lk);
   edgeCurbs(); startLine();
   const bag = makeBag();
-  const mTop = mat(0x34373c), mFrame = mat(0xa7adb3), mTray = mat(0x9ab84e), mSeat = mat(0x9cc63e);
+  const mTop = mat(0xf4f3ef), mEdge = mat(0x1f2023), mFrame = mat(0x8d9399), mTray = mat(0x8fbf4a), mSeat = mat(0x9fcf52);
   function desk(x, z, ry, legsCollide) {
     const c = Math.cos(ry), s = Math.sin(ry); const L = (lx, lz) => [x + lx * c + lz * s, z - lx * s + lz * c];
-    box(bag, mTop, x, 7.1, z, 6.6, 0.35, 4.6, ry); box(bag, mTray, x, 6.3, z, 6.0, 0.9, 4.0, ry);
+    box(bag, mTop, x, 7.16, z, 6.5, 0.2, 4.5, ry); box(bag, mEdge, x, 6.95, z, 6.7, 0.26, 4.7, ry); box(bag, mTray, x, 6.3, z, 6.0, 0.9, 4.0, ry);
     for (const [lx, lz] of [[2.9, 1.9], [-2.9, 1.9], [2.9, -1.9], [-2.9, -1.9]]) { const [px, pz] = L(lx, lz); cyl(bag, mFrame, px, 3.5, pz, 0.22, 7); if (legsCollide) LEGS.push({ x: px, z: pz, r: 0.3 }); }
     for (const lx of [2.9, -2.9]) { const [px, pz] = L(lx, 0); box(bag, mFrame, px, 0.5, pz, 0.25, 0.25, 4.0, ry); }
   }
@@ -863,30 +888,22 @@ function buildHallway() {
   });
   const endFar = wTex(512, 512, (g, w, h) => { g.fillStyle = '#f2ece0'; g.fillRect(0, 0, w, h); g.fillStyle = '#d7ecff'; g.fillRect(150, 40, 220, 120); g.strokeStyle = '#eee'; g.lineWidth = 10; g.strokeRect(150, 40, 220, 120); g.fillStyle = '#e8c9a6'; g.fillRect(0, h * 0.62, w, h * .38); });
   const endNear = wTex(512, 512, (g, w, h) => { g.fillStyle = '#f2ece0'; g.fillRect(0, 0, w, h); g.fillStyle = '#e8c9a6'; g.fillRect(0, h * 0.62, w, h * .38); g.fillStyle = '#c8b59c'; g.fillRect(170, 200, 170, 312); });
-  roomShell(X, Z, H, wMat({ map: floor }), 0xf4f1ea, [endFar, endNear, wallL, wallR]);
+  roomShell(X, Z, H, wMat({ map: floor }), 0xf4f1ea, [photoMat('hall_stairs', endFar), endNear, wallL, wallR]);
+  { const bd = new THREE.Mesh(new THREE.PlaneGeometry(19, 10), photoMat('hall_board', null, { color: 0x2f6b3f })); bd.rotation.y = -Math.PI / 2; bd.position.set(X - 0.2, 15.6, 16); world.add(bd);
+    const fr = new THREE.Mesh(new THREE.BoxGeometry(0.3, 10.6, 19.6), mat(0x7a5530)); fr.position.set(X - 0.02, 15.6, 16); world.add(fr); }
   ceilingLights([0], [-60, -36, -12, 12, 36, 60], 3, 9, H);
   const bag = makeBag();
   // 사물함 (색깔)
   const cols = ['#f0a35e', '#ef8f8f', '#f3d36b', '#9ccf7a', '#86b6e6', '#e9a3c9'];
-  const addLockers = (x, z0, z1, side, hgt) => { const n = Math.round((z1 - z0) / 4.4); const lk = new THREE.Mesh(new THREE.BoxGeometry(4, hgt, z1 - z0), [wMat({ map: side > 0 ? lockerTex(n, cols) : lockerTex(n, cols.slice().reverse()) }), wMat({ map: lockerTex(n, cols) }), mat(0xa8adb3), mat(0xa8adb3), mat(0xa8adb3), mat(0xa8adb3)]); lk.position.set(x, hgt / 2, (z0 + z1) / 2); world.add(lk); };
+  const addLockers = (x, z0, z1, side, hgt) => { const n = Math.round((z1 - z0) / 4.4); const face = photoMat('hall_lockers', lockerTex(n, cols), { repeat: [n / 4, 1] }); const lk = new THREE.Mesh(new THREE.BoxGeometry(4, hgt, z1 - z0), [side > 0 ? face : mat(0xa8adb3), side > 0 ? mat(0xa8adb3) : face, mat(0xb9bdc2), mat(0xa8adb3), mat(0xa8adb3), mat(0xa8adb3)]); lk.position.set(x, hgt / 2, (z0 + z1) / 2); world.add(lk); };
   addLockers(-X + 2, 18, 74, 1, 10); addLockers(X - 2, 30, 76, -1, 10); addLockers(X - 2, -22, 8, -1, 6);
   // 6학년 반 표지판
   const sign = new THREE.Mesh(new THREE.BoxGeometry(0.3, 2.2, 6), [(() => { const sm = wMat({ map: wTex(256, 96, (g, w, h) => { g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.strokeStyle = '#16a34a'; g.lineWidth = 8; g.strokeRect(0, 0, w, h); g.fillStyle = '#111'; g.font = '900 46px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('6학년 2반', w / 2, h / 2); }) }); return sm; })(), null, mat(0xffffff), mat(0xffffff), mat(0xffffff), mat(0xffffff)]); sign.material[1] = sign.material[0];
   sign.rotation.y = Math.PI / 2; sign.position.set(X - 3.2, 19, -6); world.add(sign);
-  // 계단 + 그물 + 나무 경사판
-  const step = mat(0x9ca3af), stepE = mat(0x6b7280);
-  for (let i = 0; i < 12; i++) { box(bag, step, -2, 0.55 + i * 1.1, -70 - i * 0.7, 18, 1.1, 1.4); box(bag, stepE, -2, 1.1 + i * 1.1, -69.35 - i * 0.7, 18, 0.12, 0.2); }
-  box(bag, step, -2, 6.6, -76.5, 18, 13.2, 3);
-  for (const x of [-11.5, 7.5]) { cyl(bag, mat(0xb08a5a), x, 4.5, -69, 0.18, 9); cyl(bag, mat(0xb08a5a), x, 9, -73.5, 0.15, 10, 0, 1.0, 0); }
-  box(bag, mat(0xd2b183), -2, 4.2, -72.5, 9, 0.3, 12, 0, 0.72, 0);
-  const netTex = wTex(128, 128, (g, w, h) => { g.strokeStyle = '#ff7a2f'; g.lineWidth = 3; for (let i = 0; i <= w; i += 16) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i, h); g.stroke(); g.beginPath(); g.moveTo(0, i); g.lineTo(w, i); g.stroke(); } }, 3, 2);
-  const netM = wMat({ map: netTex, transparent: true, side: THREE.DoubleSide, alphaTest: 0.3 });
-  for (const [x, ry] of [[-14, 0.5], [10, -0.5]]) { const n = new THREE.Mesh(new THREE.PlaneGeometry(8, 6), netM); n.position.set(x, 3, -67); n.rotation.y = ry; world.add(n); }
   // 정수기·대걸레·양동이·신발주머니
   box(bag, mat(0xb8bcc2), -X + 2.5, 3.5, -36, 3, 7, 4); box(bag, mat(0x8a9098), -X + 3.2, 7.2, -36, 2, 0.5, 3);
   cyl(bag, mat(0x9aa0a6), -X + 3.5, 1.4, -30, 1.3, 2.8); cyl(bag, mat(0x3b82f6), -X + 4.8, 5, -28, 0.12, 10, 0, 0, 0.25);
   cyl(bag, mat(0x93c5fd), -X + 6.2, 0.3, -27.5, 1.6, 0.5);
-  for (let i = 0; i < 4; i++) { box(bag, mat(0xb08a5a), X - 0.6, 14, 14 + i * 2.2, 0.4, 0.4, 0.4); box(bag, mat(0xd6cbb3), X - 1.1, 11.8, 14 + i * 2.2, 0.8, 4, 1.8); }
   for (const z of [26, 40, 56]) { cyl(bag, mat(0xa0522d), -X + 2, 11, z, 1, 2); bag.put(mat(0x3f9d46), G_SPH, -X + 2, 13, z, 0, 0, 0, 3, 2.6, 3); }
   // 트랙 경계: 고깔 + 색 테이프 + 종이 상자 띠
   edgeConesTape(bag, 5.6, HW + 0.9, [0x2563eb, 0xfacc15, 0xef4444]);
@@ -924,6 +941,8 @@ function buildLab() {
   const wE = wTex(2048, 512, (g, w, h) => { wallBase(g, w, h); winRow(g, w, 700, 4, 20); });
   const wS = wTex(2048, 512, (g, w, h) => { wallBase(g, w, h); winRow(g, w, 300, 7, 20, 200, 120); });
   roomShell(X, Z, H, wMat({ map: floor }), 0xf6f5f0, [wN, wS, wW, wE]);
+  { const PW = 80, PH = PW / 3.3; const pn = new THREE.Mesh(new THREE.PlaneGeometry(PW, PH), photoMat('lab_back', null, { color: 0xdcdad2 })); pn.position.set(0, 2.6 + PH / 2, -Z + 0.06); world.add(pn);
+    const base = new THREE.Mesh(new THREE.BoxGeometry(PW, 2.6, 2.4), [mat(0xeeeeea), mat(0xeeeeea), mat(0xd9d9d4), mat(0xeeeeea), mat(0xf3f3ef), mat(0xeeeeea)]); base.position.set(0, 1.3, -Z + 1.2); world.add(base); }
   ceilingLights([-34, -10, 14, 38], [-24, 0, 24], 10, 1.6, H);
   // 트랙 매트 (회색, 바퀴 자국, 흰 줄)
   const matTex = wTex(256, 512, (g, w, h) => {
@@ -964,7 +983,6 @@ function buildLab() {
   }
   for (let x = -44; x <= 44; x += 20) for (let z = -30; z <= 32; z += 15) { const ok = [[-8, -3.5], [8, -3.5], [-8, 3.5], [8, 3.5], [0, 0]].every(([dx, dz]) => freeSpot(x + dx, z + dz, 2.5)); if (ok) bench(x, z, 0); }
   // 진열장 (북쪽 벽)
-  for (const x of [-30, -18, 22, 34, 46]) { box(bag, benchBase, x, 9, -Z + 2.5, 11, 18, 4); box(bag, glassMat, x, 13, -Z + 4.6, 10, 9, 0.2); for (let k = 0; k < 3; k++) bag.put(mat([0xd97757, 0x8a6f5a, 0x9aa3ad][k]), G_SPH, x - 3 + k * 3, 12, -Z + 3, 0, 0, 0, 1.6, 2.4, 1.2); }
   // 큰 비커·플라스크·구리 코일 (안쪽)
   const props = [[0, 6], [-24, 6], [20, -6], [-8, 10], [24, 6]]; let np = 0;
   for (const [x, z] of props) {
@@ -991,8 +1009,8 @@ function buildYard() {
   const sand = wTex(512, 512, (g, w, h) => {
     g.fillStyle = '#d2b48a'; g.fillRect(0, 0, w, h);
     for (let i = 0; i < 14000; i++) { const c = Math.random(); g.fillStyle = c < .4 ? 'rgba(150,115,75,.35)' : c < .8 ? 'rgba(235,210,170,.35)' : 'rgba(110,90,70,.5)'; g.fillRect(Math.random() * w, Math.random() * h, 1 + Math.random() * 2, 1 + Math.random() * 2); }
-  }, 24, 20);
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(360, 300), wMat({ map: sand })); ground.rotation.x = -Math.PI / 2; world.add(ground);
+  }, 34, 34);
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(500, 500), wMat({ map: sand })); ground.rotation.x = -Math.PI / 2; world.add(ground);
   // 빨간 육상 트랙
   const ring = new THREE.Mesh(new THREE.RingGeometry(96, 104, 72), wMat({ color: 0xb4513e, side: THREE.DoubleSide })); ring.rotation.x = -Math.PI / 2; ring.scale.set(1, 0.62, 1); ring.position.y = 0.02; world.add(ring);
   for (const r of [98.5, 101.5]) { const l = new THREE.Mesh(new THREE.RingGeometry(r - 0.2, r + 0.2, 72), wMat({ color: 0xf5f5f5, side: THREE.DoubleSide })); l.rotation.x = -Math.PI / 2; l.scale.set(1, 0.62, 1); l.position.y = 0.03; world.add(l); }
@@ -1002,25 +1020,9 @@ function buildYard() {
   const chalk = wMat({ color: 0xf8f8f4 });
   ribbon(chalk, 0.18, 0.05, HW - 0.2); ribbon(chalk, 0.18, 0.05, -(HW - 0.2));
   const bag = makeBag();
-  // 학교 건물
-  const brick = (shade) => wTex(1024, 512, (g, w, h) => {
-    g.fillStyle = shade; g.fillRect(0, 0, w, h);
-    for (let y = 0; y < h; y += 8) for (let x = (y / 8) % 2 ? 0 : 10; x < w; x += 20) { g.fillStyle = `rgba(0,0,0,${Math.random() * .08})`; g.fillRect(x, y, 19, 7); }
-    for (let fl = 0; fl < 4; fl++) for (let i = 0; i < 14; i++) { const x = 20 + i * 72, y = 40 + fl * 115; g.fillStyle = '#e7e2d6'; g.fillRect(x - 4, y - 4, 58, 70); g.fillStyle = '#8fb2c9'; g.fillRect(x, y, 50, 62); g.fillStyle = '#e7e2d6'; g.fillRect(x + 23, y, 4, 62); g.fillRect(x, y + 28, 50, 4); }
-  });
-  const bA = new THREE.Mesh(new THREE.BoxGeometry(130, 46, 22), [mat(0xa7553e), mat(0xa7553e), mat(0x7a6a5e), mat(0xa7553e), wMat({ map: brick('#a9573f') }), mat(0xa7553e)]); bA.position.set(-55, 23, -135); world.add(bA);
-  const bB = new THREE.Mesh(new THREE.BoxGeometry(120, 40, 22), [mat(0xdcd6ca), mat(0xdcd6ca), mat(0x8a8a8a), mat(0xdcd6ca), wMat({ map: brick('#cfc7b8') }), mat(0xdcd6ca)]); bB.position.set(72, 20, -128); bB.rotation.y = -0.12; world.add(bB);
-  box(bag, mat(0x9aa3ad), -20, 9, -122, 28, 0.6, 10); for (const x of [-32, -8]) cyl(bag, mat(0xcbd5e1), x, 4.5, -118, 0.4, 9);
-  box(bag, mat(0x3b82f6), -50, 30, -123.8, 26, 6, 0.3);
-  for (let i = 0; i < 6; i++) box(bag, mat(0xb9bcc0), 0, 0.8 + i * 1.6, -105 - i * 2.4, 230, 1.6, 2.4);
-  // 나무
-  for (const [x, z] of [[-120, -108], [-100, -112], [-78, -110], [20, -110], [40, -106], [110, -100], [130, -96], [-140, -80], [140, -60], [-150, -30]]) { cyl(bag, mat(0x6b4f3a), x, 4, z, 0.8, 8); bag.put(mat(0x3f7d3a), G_CONE, x, 12, z, 0, 0, 0, 10, 14, 10); }
-  // 축구 골대·농구대·철망
-  const white = mat(0xf5f5f5);
-  for (const [x, z, ry] of [[-95, -70, 0.5], [95, -72, -0.4]]) { const c = Math.cos(ry), s = Math.sin(ry); for (const d of [-7, 7]) cyl(bag, white, x + d * c, 4, z - d * s, 0.3, 8); box(bag, white, x, 8, z, 14.6, 0.6, 0.6, ry); }
-  cyl(bag, mat(0x2563eb), -118, 9, -50, 0.5, 18); box(bag, white, -116, 17, -49, 6, 4, 0.4, 0.6); cyl(bag, mat(0xf97316), -114.6, 15, -47.5, 1.1, 0.15);
-  const fenceTex = wTex(128, 128, (g, w, h) => { g.strokeStyle = '#2f7d4f'; g.lineWidth = 3; for (let i = -w; i < w * 2; i += 14) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i + h, h); g.stroke(); g.beginPath(); g.moveTo(i + h, 0); g.lineTo(i, h); g.stroke(); } }, 12, 2);
-  const fence = new THREE.Mesh(new THREE.PlaneGeometry(90, 16), wMat({ map: fenceTex, transparent: true, alphaTest: 0.3, side: THREE.DoubleSide })); fence.position.set(110, 8, -80); fence.rotation.y = -0.5; world.add(fence);
+  // 학교 건물·나무·골대: 실제 같은 사진 파노라마로 빙 둘러요
+  { const R = 230, Hh = Math.PI * R / 6.85; const cy = new THREE.CylinderGeometry(R, R, Hh, 96, 1, true);
+    const pano = new THREE.Mesh(cy, photoMat('yard_pano', null, { color: 0xc9b9a3, fog: false, side: THREE.BackSide, repeat: [-2, 1], mirror: true })); pano.position.y = Hh / 2 - 0.5; pano.rotation.y = Math.PI / 2; world.add(pano); }
   // 모래판
   for (const [x, z, w2, d2] of [[-100, 10, 34, 2], [-100, 40, 34, 2], [-117, 25, 2, 32], [-83, 25, 2, 32]]) box(bag, mat(0x9aa3ad), x, 0.5, z, w2, 1, d2);
   // 경계: 색 타이어 + 고깔 + 깃발 + 철제 펜스
@@ -1055,10 +1057,10 @@ function buildYard() {
 
 const BUILDERS = { classroom: buildClassroom, hallway: buildHallway, lab: buildLab, yard: buildYard };
 const MAP_SKY = {
-  classroom: { bg: 0xe9e4da, fog: [70, 150], far: 260, hemi: 1.45, sun: 1.35, cam: [56, -37.5, 40] },
-  hallway: { bg: 0xf1ede4, fog: [80, 170], far: 260, hemi: 1.5, sun: 1.3, cam: [17.4, -66, 76] },
-  lab: { bg: 0xeeede8, fog: [75, 160], far: 260, hemi: 1.5, sun: 1.3, cam: [54, -37, 38] },
-  yard: { bg: 0xb9dcf5, fog: [140, 330], far: 420, hemi: 1.7, sun: 1.8, cam: [170, -140, 140] }
+  classroom: { bg: 0xe9e4da, fog: [110, 240], far: 260, hemi: 1.45, sun: 1.35, cam: [56, -37.5, 40] },
+  hallway: { bg: 0xf1ede4, fog: [120, 260], far: 260, hemi: 1.5, sun: 1.3, cam: [17.4, -66, 76] },
+  lab: { bg: 0xeeede8, fog: [110, 240], far: 260, hemi: 1.5, sun: 1.3, cam: [54, -37, 38] },
+  yard: { bg: 0xa9d1f0, fog: [180, 420], far: 480, hemi: 1.7, sun: 1.8, cam: [170, -140, 140] }
 };
 function buildWorld(id) {
   id = mapOf(id);
@@ -1069,6 +1071,7 @@ function buildWorld(id) {
   scene.background = new THREE.Color(sk.bg); scene.fog = new THREE.Fog(sk.bg, sk.fog[0], sk.fog[1]);
   camera.far = sk.far; camera.updateProjectionMatrix(); hemi.intensity = sk.hemi; sun.intensity = sk.sun;
   BUILDERS[id]();
+  world.traverse(o => { if (o.isMesh && !(o.material.isMeshBasicMaterial)) o.receiveShadow = true; });
   curMap = id;
   buildMini();
 }
@@ -1204,7 +1207,53 @@ function buildCarModel(spec, car) {
     const d = new THREE.Mesh(new THREE.SphereGeometry(0.95, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.7 })); d.position.y = 1.3; g.add(d);
     for (let i = 0; i < 8; i++) { const a = i / 8 * Math.PI * 2; Cy(g, 0.12, 0.12, 0.1, 8, 0x22d3ee, Math.cos(a) * 1.7, 1.12, Math.sin(a) * 1.7); }
   }
+  dressCar(g, T, car);
   return g;
+}
+// 차 재질: 반짝이는 도색·유리·크롬·고무 타이어 + 불빛 + 터보 불꽃
+const carMatCache = {};
+const CHROME = new Set([0xc9ccd1, 0xcfd3d8, 0xdddddd, 0x9ca3af, 0x8a8f96, 0xf2f2f2, 0xf8fafc, 0x9b4dff, 0x444444]);
+function carMat(src) {
+  const c = src.color.getHex(), e = src.emissive ? src.emissive.getHex() : 0;
+  const k = c + '_' + e + '_' + (src.map ? src.map.uuid : '') + (src.transparent ? 't' : '');
+  if (carMatCache[k]) return carMatCache[k];
+  const S = o => new THREE.MeshStandardMaterial(o);
+  const grey = ((c >> 16) & 255) === (c & 255) && ((c >> 8) & 255) === (c & 255);
+  let m;
+  if (src.transparent || src.map) m = S({ color: c, map: src.map, transparent: src.transparent, opacity: src.opacity, side: src.side, roughness: 0.25, metalness: 0.1 });
+  else if (c === 0x1b2632) m = S({ color: 0x0b121b, roughness: 0.06, metalness: 0.5, envMapIntensity: 1.2 });       // 유리
+  else if (c === 0x1a1a1a) m = S({ color: 0x161616, roughness: 0.9, metalness: 0 });                                   // 타이어
+  else if (CHROME.has(c)) m = S({ color: c, roughness: 0.25, metalness: 0.9, envMapIntensity: 1.0 });                  // 크롬
+  else if (grey && c < 0x404040) m = S({ color: c, roughness: 0.55, metalness: 0.1 });                                  // 검은 플라스틱
+  else m = S({ color: c, emissive: e, roughness: 0.3, metalness: 0.05, envMapIntensity: 0.3 });                       // 도색
+  return carMatCache[k] = m;
+}
+// [앞 x, 앞 y, 앞 z 간격, 뒤 x, 뒤 y, 뒤 z 간격]
+const CAR_LIGHTS = { buggy: [1.9, 0.72, 0.32, -1.5, 0.9, 0.42], racer: [2.0, 0.68, 0.32, -1.5, 0.9, 0.42], baja: [1.9, 0.72, 0.38, -1.5, 0.82, 0.45], micro: [1.7, 0.75, 0.34, -1.36, 0.92, 0.44],
+  sport: [2.12, 0.52, 0.68, -2.06, 0.8, 0.7], concept: [2.2, 0.44, 0.7, -2.12, 0.74, 0.72], pickup: [2.09, 1.08, 0.74, -2.02, 1.2, 0.8], monster: [2.09, 1.78, 0.74, -2.02, 1.9, 0.8],
+  muscle: [2.2, 0.7, 0.68, -2.18, 0.78, 0.74], rally: [2.05, 0.72, 0.68, -1.97, 0.9, 0.76] };
+const headMat = new THREE.MeshBasicMaterial({ color: 0xfff6dc, toneMapped: false });
+const headGlowMat = new THREE.SpriteMaterial({ map: texGlow, color: 0xfff1cc, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.6 });
+const flameOutMat = new THREE.MeshBasicMaterial({ color: 0xff8a1e, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+const flameInMat = new THREE.MeshBasicMaterial({ color: 0xbfe8ff, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+const G_FLAME = new THREE.ConeGeometry(0.2, 1.3, 10, 1, true).translate(0, 0.65, 0).rotateZ(Math.PI / 2);
+const G_FLAME_IN = new THREE.ConeGeometry(0.1, 0.8, 8, 1, true).translate(0, 0.4, 0).rotateZ(Math.PI / 2);
+function dressCar(g, T, car) {
+  g.traverse(o => { if (o.isMesh && o.material && o.material.isMeshLambertMaterial) { o.material = carMat(o.material); o.castShadow = true; } });
+  const L = CAR_LIGHTS[T]; car.lit = null; if (!L) return;
+  const [fx, fy, fz, rx, ry, rz] = L;
+  const tail = new THREE.MeshBasicMaterial({ color: 0x7a0a0a, toneMapped: false });
+  const tailGlow = new THREE.SpriteMaterial({ map: texGlow, color: 0xff2a1a, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.25 });
+  const flame = new THREE.Group(); flame.visible = false; flame.position.set(rx - 0.05, Math.max(0.45, ry - 0.3), 0); g.add(flame);
+  for (const side of [-1, 1]) {
+    const h = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.3), headMat); h.position.set(fx, fy, side * fz); g.add(h);
+    const hg = new THREE.Sprite(headGlowMat); hg.scale.set(0.75, 0.75, 1); hg.position.set(fx + 0.12, fy, side * fz); g.add(hg);
+    const t = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.14, 0.34), tail); t.position.set(rx, ry, side * rz); g.add(t);
+    const tg = new THREE.Sprite(tailGlow); tg.scale.set(0.9, 0.9, 1); tg.position.set(rx - 0.1, ry, side * rz); g.add(tg);
+    const fo = new THREE.Mesh(G_FLAME, flameOutMat); fo.position.z = side * 0.32; flame.add(fo);
+    const fi = new THREE.Mesh(G_FLAME_IN, flameInMat); fi.position.z = side * 0.32; flame.add(fi);
+  }
+  car.lit = { tail, tailGlow, flame }; car.brk = 0; car.lastSpd = 0;
 }
 
 /* ============ 7. 차 (물리·화면) ============ */
@@ -1341,6 +1390,14 @@ class Car {
     for (const w of this.spins) w.g.rotation.z = -this.distRolled / w.r;
     for (const s of this.steers) s.rotation.y = -this.steerV * 0.45;
     if (this.ant) { this.ant.rotation.z = this.antLag; this.ant.rotation.x = this.antLagZ; }
+    if (this.lit) {
+      const brk = (dt > 0 && this.speed < this.lastSpd - dt * 6) || this.fwd < -0.5; this.lastSpd = this.speed;
+      this.brk = lerp(this.brk, brk ? 1 : 0, clamp(dt * 14, 0, 1));
+      this.lit.tail.color.setRGB(0.45 + this.brk * 0.55, 0.04 + this.brk * 0.1, 0.03 + this.brk * 0.08);
+      this.lit.tailGlow.opacity = 0.22 + this.brk * 0.7;
+      const f = this.lit.flame; f.visible = this.turbo > 0;
+      if (f.visible) { const k = 0.75 + Math.random() * 0.55; f.scale.set(k, 0.9 + Math.random() * 0.25, 0.9 + Math.random() * 0.25); }
+    }
     this.shadow.position.set(this.x, 0.04 + this.gh, this.z); this.shadow.rotation.z = -this.h;
     const ss = Math.max(0.5, 1 - this.y * 0.08); this.shadow.scale.set(ss, ss, 1); this.shadow.material.opacity = ss;
     this.root.visible = !(this.inv > 0 && this.inv < 1.4 && Math.floor(t * 14) % 2 === 0);
@@ -1975,10 +2032,11 @@ function loop(now) {
   const dt = Math.min(0.05, Math.max(0.001, (now - lastT) / 1000)); lastT = now;
   const t = now / 1000;
   stepGame(dt, t);
+  { const fc = myCar || garageCar; if (fc) sunFollow(fc.x, fc.z); else sunFollow(camera.position.x, camera.position.z); }
   renderer.render(scene, camera);
   // 느린 태블릿이면 화질 자동으로 낮추기
   fpsAcc += dt; fpsN++;
-  if (fpsAcc > 3) { const fps = fpsN / fpsAcc; fpsAcc = 0; fpsN = 0; if (fps < 38 && pixRatio > 0.7) { pixRatio = Math.max(0.7, pixRatio - 0.15); renderer.setPixelRatio(pixRatio); renderer.setSize(innerWidth, innerHeight, false); } }
+  if (fpsAcc > 3) { const fps = fpsN / fpsAcc; fpsAcc = 0; fpsN = 0; if (fps < 38 && pixRatio > 0.7) { pixRatio = Math.max(0.7, pixRatio - 0.15); renderer.setPixelRatio(pixRatio); renderer.setSize(innerWidth, innerHeight, false); } else if (fps < 34 && shadowsOn) setShadows(false); }
 }
 function stepGame(dt, t) {
   updateLock();
@@ -2088,7 +2146,7 @@ $('#secretOk').onclick = () => {
   if (v === 'CARNIVAL' && ctrl.carnival) { pickCar(99); bigText('🛸 비밀 차!', 1200, true); } else toast('코드가 맞지 않아요');
   $('#secretIn').value = '';
 };
-window.__rc = { prof: () => PROFILE, gh: (x, z) => { const pr = project(x, z, -1); return [pr.s, pr.d, groundH(pr.s, pr.d)]; }, buildWorld: id => { curMap = ''; buildWorld(id); }, get map() { return curMap; }, LENf: () => LEN, bomb: () => bomb, giveBomb: () => { if (myCar) { bomb = null; takeBomb(myCar); } }, info: () => renderer.info.render, get mode() { return mode; }, get me() { return me; }, get car() { return myCar; }, cars: () => cars, remotes, startPractice, project, LEN, setPix: v => { pixRatio = v; renderer.setPixelRatio(v); renderer.setSize(innerWidth, innerHeight, false); }, step: (n, dt) => { for (let i = 0; i < n; i++) stepGame(dt || 1 / 30, performance.now() / 1000); renderer.render(scene, camera); }, input };
+window.__rc = { garage: () => garageCar, render: () => renderer.render(scene, camera), prof: () => PROFILE, gh: (x, z) => { const pr = project(x, z, -1); return [pr.s, pr.d, groundH(pr.s, pr.d)]; }, buildWorld: id => { curMap = ''; buildWorld(id); }, get map() { return curMap; }, LENf: () => LEN, bomb: () => bomb, giveBomb: () => { if (myCar) { bomb = null; takeBomb(myCar); } }, info: () => renderer.info.render, get mode() { return mode; }, get me() { return me; }, get car() { return myCar; }, cars: () => cars, remotes, startPractice, project, LEN, setPix: v => { pixRatio = v; renderer.setPixelRatio(v); renderer.setSize(innerWidth, innerHeight, false); }, step: (n, dt) => { for (let i = 0; i < n; i++) stepGame(dt || 1 / 30, performance.now() / 1000); const fc = myCar || garageCar; if (fc) sunFollow(fc.x, fc.z); renderer.render(scene, camera); }, setShadows, input };
 boot();
 </script>
 </body>
