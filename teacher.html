@@ -125,11 +125,12 @@ select{font-size:16px;padding:4px 8px;border-radius:8px}
     </div>
     <div class="card"><h2>조 편성 <span style="font-size:15px;color:#64748b">(한 조가 함께 달려요)</span></h2>
       <div class="row" style="margin-bottom:12px">
-        <span style="font-weight:800">한 조 인원</span><div class="seg" id="sSize"><button data-v="4">4명</button><button data-v="5" class="on">5명</button><button data-v="6">6명</button></div>
+        <span style="font-weight:800">한 조 인원</span><div class="seg" id="sSize"><button data-v="3">3명</button><button data-v="4" class="on">4명</button><button data-v="5">5명</button><button data-v="6">6명</button></div>
         <button class="btn or" id="gShuffle">🎲 무작위로 섞기</button>
         <button class="btn rd" id="gKick" style="margin-left:auto">👋 모두 내보내기</button>
       </div>
-      <div style="color:#64748b;font-weight:700;margin-bottom:8px">지금 접속한 학생만 보여요. 학생은 들어올 때 인원이 적은 조로 들어가고, 차고에서 직접 조를 바꿀 수도 있어요.</div>
+      <div class="row" style="margin-bottom:12px"><span style="font-weight:800">학생이 조 바꾸기</span><div class="seg" id="sFix"><button data-v="0" class="on">허용</button><button data-v="1">막기</button></div><span style="color:#64748b;font-size:14px">무작위로 섞으면 자동으로 막혀요</span></div>
+      <div style="color:#64748b;font-weight:700;margin-bottom:8px">지금 접속한 학생만 보여요. 학생은 들어올 때 「한 조 인원」만큼 1조부터 채워져요. 「허용」이면 자리가 남은 조로만 옮길 수 있어요.</div>
       <table><thead><tr><th>닉네임</th><th>차</th><th>조</th><th></th></tr></thead><tbody id="pTable"></tbody></table>
     </div>
   </section>
@@ -172,7 +173,10 @@ const ROOT = DB_ROOT + '/main';   // 반·번호 구분 없이 모두 한곳에�
 const TEACHER_PW = '1234';
 const MAX_ROOMS = 6;          // 조 수
 const ROOM_MAX = 6;           // 한 조 최대 인원
-const ROOMS_AUTO = 5;         // 자동으로 나눌 때 쓰는 조 수
+const ROOMS_AUTO = 5;
+// 한 조 인원(gs)에 맞춰 몇 개 조가 필요한지, 한 조에 최대 몇 명까지인지
+const roomsNeeded = (n, gs) => Math.min(MAX_ROOMS, Math.max(1, Math.ceil(n / gs)));
+const roomCap = (n, gs) => Math.max(gs, Math.ceil(n / MAX_ROOMS));         // 자동으로 나눌 때 쓰는 조 수
 
 const CARS = [
   { id: 1, name: 'RC BANDIT', kind: '버기', type: 'buggy', st: [3, 4, 4, 3] },
@@ -316,7 +320,7 @@ const $ = s => document.querySelector(s);
 const show = (el, on = true) => (typeof el === 'string' ? $(el) : el).classList.toggle('hide', !on);
 
 let ctrl = {}, race = { state: 'lobby', seq: 0 }, players = {}, presence = {}, live = {};
-let groupSize = 5;
+const gsOf = () => ctrl.gsize || 4;
 
 /* ---- 트랙 모양 (학생 화면과 똑같이) ---- */
 const spCache = {};
@@ -364,7 +368,7 @@ function renderOn() {
   $('#onInfo').textContent = on ? `켠 시각: ${new Date(ctrl.openedAt).toLocaleTimeString('ko-KR')}` : '';
   const mp = $('#mapPick'); if (!mp.children.length) { mp.innerHTML = MAP_IDS.map(id => `<button data-m="${id}"><img src="${MAP_IMG[id]}"><span>${MAPS[id].emoji} ${MAPS[id].name}</span></button>`).join(''); mp.querySelectorAll('button').forEach(b => b.onclick = () => R('ctrl').update({ map: b.dataset.m })); }
   for (const b of mp.children) b.classList.toggle('on', b.dataset.m === mapOf(ctrl.map));
-  segSet('#sLaps', ctrl.laps || 5); segSet('#sItems', ctrl.items === false ? 0 : 1); segSet('#sBomb', ctrl.bomb === false ? 0 : 1); segSet('#sCarn', ctrl.carnival ? 1 : 0);
+  segSet('#sLaps', ctrl.laps || 5); segSet('#sItems', ctrl.items === false ? 0 : 1); segSet('#sBomb', ctrl.bomb === false ? 0 : 1); segSet('#sCarn', ctrl.carnival ? 1 : 0); segSet('#sSize', gsOf()); segSet('#sFix', ctrl.fixed ? 1 : 0);
 }
 // 지금 접속해 있는 학생 (닉네임 순)
 function regList() { return Object.keys(players).filter(id => players[id] && presence[id]).sort((a, b) => String(players[a].name).localeCompare(String(players[b].name), 'ko')); }
@@ -385,14 +389,15 @@ function delStudent(id) {
   const p = players[id]; if (!confirm(`"${p ? p.name : ''}" 학생을 내보낼까요?\n(그 태블릿은 닉네임 정하기부터 다시 해요)`)) return;
   R('players/' + id).remove(); R('presence/' + id).remove();
 }
-$('#gKick').onclick = () => { if (confirm('접속한 학생을 모두 내보낼까요?\n(다음 반 수업을 시작할 때 쓰면 좋아요)')) { R('players').remove(); R('presence').remove(); R('live').remove(); R('race').set({ state: 'lobby', seq: race.seq || 0 }); } };
+$('#gKick').onclick = () => { if (confirm('접속한 학생을 모두 내보낼까요?\n(다음 반 수업을 시작할 때 쓰면 좋아요)')) { R('players').remove(); R('presence').remove(); R('live').remove(); R('race').set({ state: 'lobby', seq: race.seq || 0 }); R('ctrl').update({ fixed: false }); } };
 $('#gShuffle').onclick = () => {
   const ids = regList().sort(() => Math.random() - 0.5);
-  const k = Math.max(1, Math.ceil(ids.length / groupSize));
+  const k = roomsNeeded(ids.length, gsOf());
   const upd = {}; ids.forEach((id, i) => { upd[id + '/room'] = (i % k) + 1; });
-  R('players').update(upd);
+  R('players').update(upd); R('ctrl').update({ fixed: true });
 };
-segBind('#sSize', v => { groupSize = +v; segSet('#sSize', v); });
+segBind('#sSize', v => R('ctrl').update({ gsize: +v }));
+segBind('#sFix', v => R('ctrl').update({ fixed: v === '1' }));
 segBind('#sLaps', v => R('ctrl').update({ laps: +v }));
 segBind('#sItems', v => R('ctrl').update({ items: v === '1' }));
 segBind('#sBomb', v => R('ctrl').update({ bomb: v === '1' }));

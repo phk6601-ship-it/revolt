@@ -242,7 +242,10 @@ const ROOT = DB_ROOT + '/main';   // 반·번호 구분 없이 모두 한곳에�
 const TEACHER_PW = '1234';
 const MAX_ROOMS = 6;          // 조 수
 const ROOM_MAX = 6;           // 한 조 최대 인원
-const ROOMS_AUTO = 5;         // 자동으로 나눌 때 쓰는 조 수
+const ROOMS_AUTO = 5;
+// 한 조 인원(gs)에 맞춰 몇 개 조가 필요한지, 한 조에 최대 몇 명까지인지
+const roomsNeeded = (n, gs) => Math.min(MAX_ROOMS, Math.max(1, Math.ceil(n / gs)));
+const roomCap = (n, gs) => Math.max(gs, Math.ceil(n / MAX_ROOMS));         // 자동으로 나눌 때 쓰는 조 수
 
 const CARS = [
   { id: 1, name: 'RC BANDIT', kind: '버기', type: 'buggy', st: [3, 4, 4, 3] },
@@ -1375,7 +1378,8 @@ class Car {
     const now = this.isMe || this.bot ? raceClock() : 0;
     if (this.cross >= 2 && now > 0) {
       const lt = now - this.lapStart; this.lastLap = lt; if (!this.bestLap || lt < this.bestLap) this.bestLap = lt; this.lapStart = now;
-      if (this.cross > raceLaps) { this.finished = true; this.ft = now; if (this.isMe) onMyFinish(); }
+      if (this.finished) { /* 완주 뒤 자동 운전 바퀴는 기록에 넣지 않아요 */ }
+      else if (this.cross > raceLaps) { this.finished = true; this.ft = now; if (this.isMe) onMyFinish(); }
       else if (this.isMe) { SFX.lap(); bigText(this.cross === raceLaps ? '마지막 바퀴!' : `${this.cross}/${raceLaps} 바퀴`, 1100, true); }
     }
   }
@@ -1845,7 +1849,8 @@ function renderGarage() {
   const rp = $('#roomPick'); show(rp, !TEACHER);
   if (!TEACHER) {
     let h = '<span>조</span>';
-    for (let r = 1; r <= ROOMS_AUTO; r++) { const n = roomMates(r).filter(id => id !== me.id).length + (r === me.room ? 1 : 0); h += `<button data-r="${r}" class="${r === me.room ? 'on' : ''}" style="background:${ROOM_COLORS[r]}">${r}조<small>${n}명</small></button>`; }
+    const nr = Math.max(roomsNeeded(onlineCount(), gsNow()), me.room || 1);
+    for (let r = 1; r <= nr; r++) { const n = roomMates(r).filter(id => id !== me.id).length + (r === me.room ? 1 : 0); h += `<button data-r="${r}" class="${r === me.room ? 'on' : ''}" style="background:${ROOM_COLORS[r]}${ctrl.fixed && r !== me.room ? ';opacity:.45' : ''}">${r}조<small>${n}명</small></button>`; }
     rp.innerHTML = h;
     rp.querySelectorAll('button').forEach(b => b.onclick = () => changeRoom(+b.dataset.r));
   }
@@ -1853,7 +1858,9 @@ function renderGarage() {
 function changeRoom(r) {
   if (r === me.room) return;
   if (race.state === 'countdown' || race.state === 'playing') { toast('레이스가 끝나면 바꿀 수 있어요'); return; }
-  if (roomMates(r).filter(id => id !== me.id).length >= ROOM_MAX) { toast(`${r}조는 꽉 찼어요 (${ROOM_MAX}명)`); return; }
+  if (ctrl.fixed) { toast('선생님이 조를 정했어요'); return; }
+  const cap = roomCap(onlineCount(), gsNow());
+  if (roomMates(r).filter(id => id !== me.id).length >= cap) { toast(`${r}조는 꽉 찼어요 (${cap}명)`); return; }
   me.room = r; R('players/' + me.id).update({ room: r }); renderGarage(); SFX.pick();
 }
 function pickCar(id) {
@@ -1866,9 +1873,14 @@ function pickCar(id) {
 const hashId = s => { let h = 0; for (const ch of String(s)) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h; };
 // 지금 접속해 있는 친구들 중 그 조 사람들
 function roomMates(r) { return Object.keys(players).filter(id => players[id] && (players[id].room || 1) === r && (presence[id] || id === me.id)).sort(); }
+const gsNow = () => ctrl.gsize || 4;
+function onlineCount() { const ids = new Set(Object.keys(players).filter(id => players[id] && presence[id])); if (me.id) ids.add(me.id); return ids.size; }
+// 한 조 인원에 맞춰 앞 조부터 채워요 (4명이면 1조 4명 → 2조 …)
 function pickRoom() {
+  const n = onlineCount() + (players[me.id] ? 0 : 1), k = roomsNeeded(n, gsNow()), cap = roomCap(n, gsNow());
   let best = 1, bn = 1e9;
-  for (let r = 1; r <= ROOMS_AUTO; r++) { const n = roomMates(r).filter(id => id !== me.id).length; if (n < bn) { bn = n; best = r; } }
+  for (let r = 1; r <= k; r++) { const c = roomMates(r).filter(id => id !== me.id).length; if (c < cap && c < bn) { bn = c; best = r; } }
+  if (bn === 1e9) for (let r = 1; r <= MAX_ROOMS; r++) { const c = roomMates(r).filter(id => id !== me.id).length; if (c < bn) { bn = c; best = r; } }
   return best;
 }
 function showWho() {
